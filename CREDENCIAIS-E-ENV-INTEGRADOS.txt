@@ -1,27 +1,17 @@
-PORTAL DA ARTE - CREDENCIAIS E .ENV INTEGRADOS
-================================================
+PORTAL DA ARTE - CONFIGURAÇÃO DE AMBIENTE
+=========================================
 
-Fontes usadas nesta consolidacao:
-- .env backend real do projeto enviado anteriormente (MySQL, SMTP, Supabase e demais configuracoes).
-- .env frontend real do projeto enviado anteriormente (EXPO_PUBLIC_API_URL).
-- PortalDaArte-Somente-Pagamentos.zip para o modulo financeiro Asaas Sandbox.
+Este pacote de código foi preparado sem arquivos .env reais e sem segredos.
+Os arquivos .env.example são modelos para criar a configuração local.
 
-Integrado no pacote:
-- python-api/.env com as configuracoes reais ja fornecidas anteriormente.
-- PA-PortalDaArte/.env com a URL real de API fornecida anteriormente.
-- ASAAS_ENV=sandbox.
-- Token privado de webhook gerado para este pacote.
-- URLs de retorno do Checkout para a tela do carrinho local.
-- Variaveis do modulo PIX/NFS-e Sandbox.
+Para executar o backend, crie python-api/.env a partir de
+python-api/.env.example e preencha as credenciais do seu próprio ambiente.
+Para o Expo, crie PA-PortalDaArte/.env a partir de
+PA-PortalDaArte/.env.example e configure EXPO_PUBLIC_API_URL.
 
-ATENCAO - UNICO SEGREDO DE PAGAMENTO AUSENTE NO MATERIAL ENVIADO:
-ASAAS_API_KEY nao estava preenchida no ZIP de pagamentos nem nos .env dos RARs anteriores.
-Por isso ela permanece vazia em python-api/.env e precisa receber a chave Sandbox da conta Asaas.
+Não copie credenciais para o Git, não publique arquivos .env e não compartilhe
+chaves de API, tokens, senhas SMTP ou dados de conexão com o banco.
 
-Tambem dependem do seu ambiente externo:
-- ASAAS_WEBHOOK_PUBLIC_URL: URL HTTPS publica do backend.
-- ASAAS_PIX_FEE_ESTIMATED: tarifa Sandbox usada no fluxo PIX individual.
-- ASAAS_NF_BASE / ASAAS_NF_CONFIG_JSON: dados fiscais municipais para NFS-e, se esse fluxo for usado.
-
-SEGURANCA:
-Este pacote contem .env privados. Nao envie o ZIP para repositorios publicos e nao comite os .env no Git.
+Configurações externas do módulo Asaas/Sandbox, Supabase, MySQL e SMTP
+dependem das credenciais e URLs já provisionadas no ambiente de implantação.
+Use os exemplos de ambiente como referência e mantenha os valores privados.

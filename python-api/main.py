@@ -146,6 +146,14 @@ class PerfilUpdate(BaseModel):
     biografia: Optional[str] = None
     categoria_atuacao: Optional[str] = Field(None, max_length=100)
 
+class AtualizarEmailRequest(BaseModel):
+    novo_email: str = Field(..., min_length=3, max_length=255)
+    senha_atual: str = Field(..., min_length=1, max_length=128)
+
+class AtualizarSenhaRequest(BaseModel):
+    senha_atual: str = Field(..., min_length=1, max_length=128)
+    nova_senha: str = Field(..., min_length=8, max_length=128)
+
 class PerfilArtistaCreate(BaseModel):
     nome_artistico: str
     biografia: Optional[str] = None
@@ -803,6 +811,145 @@ def refresh_token(request: RefreshTokenRequest):
 
 
 # ============================================================
+# CONFIGURAÇÕES DA CONTA (E-MAIL E SENHA)
+# ============================================================
+
+@app.put("/api/conta/email", tags=["Conta"])
+def atualizar_email_conta(
+    request: AtualizarEmailRequest,
+    current_user: dict = Depends(get_usuario_atual),
+):
+    """Altera o e-mail de login após confirmar a senha atual."""
+    novo_email = request.novo_email.strip().lower()
+    if not re.fullmatch(r"[^\s@]+@[^\s@]+\.[^\s@]+", novo_email):
+        raise HTTPException(status_code=422, detail="Informe um endereço de e-mail válido.")
+    if len(novo_email.encode("utf-8")) > 255:
+        raise HTTPException(status_code=422, detail="O e-mail informado é muito longo.")
+
+    conexao = None
+    cursor = None
+    try:
+        conexao = get_db_connection()
+        cursor = conexao.cursor(dictionary=True)
+        cursor.execute(
+            "SELECT id, email, senha_hash, status FROM usuarios WHERE id = %s FOR UPDATE",
+            (current_user["id"],),
+        )
+        usuario = cursor.fetchone()
+        if not usuario or usuario["status"] not in ("ativo", "pendente_verificacao"):
+            raise HTTPException(status_code=401, detail="Não foi possível validar sua conta. Entre novamente.")
+        if not verificar_senha(request.senha_atual, usuario["senha_hash"]):
+            raise HTTPException(status_code=403, detail="A senha atual está incorreta.")
+        if novo_email == usuario["email"].strip().lower():
+            raise HTTPException(status_code=422, detail="O novo e-mail deve ser diferente do atual.")
+
+        cursor.execute(
+            "SELECT id FROM usuarios WHERE email_normalizado = %s AND id <> %s LIMIT 1",
+            (novo_email, usuario["id"]),
+        )
+        if cursor.fetchone():
+            raise HTTPException(status_code=409, detail="Este e-mail já está vinculado a outra conta.")
+
+        cursor.execute(
+            "UPDATE usuarios SET email = %s, email_normalizado = %s WHERE id = %s",
+            (novo_email, novo_email, usuario["id"]),
+        )
+        conexao.commit()
+        return {
+            "status": "sucesso",
+            "email": novo_email,
+            "mensagem": "E-mail atualizado com sucesso.",
+        }
+    except mysql.connector.IntegrityError as err:
+        if conexao:
+            conexao.rollback()
+        if getattr(err, "errno", None) == 1062:
+            raise HTTPException(status_code=409, detail="Este e-mail já está vinculado a outra conta.")
+        logger.error("Falha de integridade ao atualizar e-mail (%s).", type(err).__name__)
+        raise HTTPException(status_code=400, detail="Não foi possível atualizar o e-mail informado.")
+    except HTTPException:
+        if conexao:
+            conexao.rollback()
+        raise
+    except Exception as err:
+        if conexao:
+            conexao.rollback()
+        logger.error("Falha ao atualizar e-mail da conta (%s).", type(err).__name__)
+        raise HTTPException(status_code=500, detail="Não foi possível atualizar o e-mail. Tente novamente.")
+    finally:
+        if cursor:
+            cursor.close()
+        if conexao:
+            conexao.close()
+
+
+@app.put("/api/conta/senha", tags=["Conta"])
+def atualizar_senha_conta(
+    request: AtualizarSenhaRequest,
+    current_user: dict = Depends(get_usuario_atual),
+):
+    """Altera a senha e invalida sessões e tokens emitidos com a credencial anterior."""
+    nova_senha_bytes = request.nova_senha.encode("utf-8")
+    if len(nova_senha_bytes) < 8 or len(nova_senha_bytes) > 72:
+        raise HTTPException(status_code=422, detail="A nova senha deve ter entre 8 e 72 bytes em UTF-8.")
+    if not request.nova_senha.strip():
+        raise HTTPException(status_code=422, detail="A nova senha não pode conter apenas espaços.")
+
+    conexao = None
+    cursor = None
+    try:
+        conexao = get_db_connection()
+        cursor = conexao.cursor(dictionary=True)
+        cursor.execute(
+            "SELECT id, senha_hash, status FROM usuarios WHERE id = %s FOR UPDATE",
+            (current_user["id"],),
+        )
+        usuario = cursor.fetchone()
+        if not usuario or usuario["status"] not in ("ativo", "pendente_verificacao"):
+            raise HTTPException(status_code=401, detail="Não foi possível validar sua conta. Entre novamente.")
+        if not verificar_senha(request.senha_atual, usuario["senha_hash"]):
+            raise HTTPException(status_code=403, detail="A senha atual está incorreta.")
+        if verificar_senha(request.nova_senha, usuario["senha_hash"]):
+            raise HTTPException(status_code=422, detail="Escolha uma senha diferente da atual.")
+
+        nova_senha_hash = hash_senha(request.nova_senha)
+        cursor.execute(
+            "UPDATE usuarios SET senha_hash = %s WHERE id = %s",
+            (nova_senha_hash, usuario["id"]),
+        )
+        cursor.execute(
+            "UPDATE tokens_usuario SET usado_em = UTC_TIMESTAMP() "
+            "WHERE usuario_id = %s AND tipo = 'redefinicao_senha' AND usado_em IS NULL",
+            (usuario["id"],),
+        )
+        cursor.execute(
+            "UPDATE sessoes SET revogado_em = UTC_TIMESTAMP() "
+            "WHERE usuario_id = %s AND revogado_em IS NULL",
+            (usuario["id"],),
+        )
+        conexao.commit()
+        return {
+            "status": "sucesso",
+            "requer_novo_login": True,
+            "mensagem": "Senha alterada com sucesso. Entre novamente com sua nova senha.",
+        }
+    except HTTPException:
+        if conexao:
+            conexao.rollback()
+        raise
+    except Exception as err:
+        if conexao:
+            conexao.rollback()
+        logger.error("Falha ao atualizar senha da conta (%s).", type(err).__name__)
+        raise HTTPException(status_code=500, detail="Não foi possível atualizar a senha. Tente novamente.")
+    finally:
+        if cursor:
+            cursor.close()
+        if conexao:
+            conexao.close()
+
+
+# ============================================================
 # PERFIS E DADOS DO USUÁRIO LOGADO
 # ============================================================
 
@@ -890,8 +1037,12 @@ def obter_perfil_logado(current_user: dict = Depends(get_usuario_atual)):
             "id": usuario["id"],
             "email": usuario["email"],
             "nome_completo": usuario["nome_completo"],
+            "telefone": usuario["telefone"],
             "cidade": usuario["cidade"],
             "estado": usuario["estado"],
+            "tipo_documento": usuario["tipo_documento"],
+            "cpf": usuario["cpf"],
+            "cnpj": usuario["cnpj"],
             "foto_perfil": usuario["foto_perfil_url"],
             "is_artista": is_artista,  # Retorna True apenas se o usuário tiver perfil de artista
             "nome_artistico": nome_artistico,
