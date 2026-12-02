@@ -10,7 +10,6 @@ type ProfileState = {
   profileCategory: string;
   bio: string;
   email: string;
-  password: string;
   docType: string;
   docNumber: string;
   state: string;
@@ -20,7 +19,6 @@ type ProfileState = {
 type RegistrationInput = {
   email: string;
   fullName: string;
-  password: string;
   docType: string;
   docNumber: string;
   state: string;
@@ -31,7 +29,6 @@ type ProfileContextValue = ProfileState & {
   saveProfileImage: (uri: string | null) => Promise<void>;
   updateProfile: (changes: Partial<ProfileState>) => void;
   saveRegistration: (input: RegistrationInput) => void;
-  resetPassword: (newPassword: string) => void;
 };
 
 const ProfileContext = createContext<ProfileContextValue | null>(null);
@@ -43,7 +40,6 @@ const DEFAULT_PROFILE: ProfileState = {
   profileCategory: "Música • Violão e Voz",
   bio: "Artista e cantora apaixonada por música brasileira. Trabalho com apresentações acústicas, eventos, casamentos e apresentações particulares.",
   email: "",
-  password: "",
   docType: "",
   docNumber: "",
   state: "",
@@ -60,8 +56,15 @@ export function ProfileProvider({ children }: PropsWithChildren) {
       try {
         const saved = await AsyncStorage.getItem(STORAGE_KEY);
         if (!active || !saved) return;
-        const parsed = JSON.parse(saved) as Partial<ProfileState>;
-        setProfile({ ...DEFAULT_PROFILE, ...parsed });
+        const parsed = JSON.parse(saved) as Partial<ProfileState> & { password?: string };
+        // Remove senhas em texto puro gravadas por versões antigas do app.
+        const safeProfile = { ...parsed };
+        const hadLegacyPassword = Object.prototype.hasOwnProperty.call(safeProfile, "password");
+        delete safeProfile.password;
+        setProfile({ ...DEFAULT_PROFILE, ...safeProfile });
+        if (hadLegacyPassword) {
+          await AsyncStorage.setItem(STORAGE_KEY, JSON.stringify(safeProfile));
+        }
       } catch (error) {
         console.error("Erro ao carregar dados do perfil:", error);
       }
@@ -87,7 +90,6 @@ export function ProfileProvider({ children }: PropsWithChildren) {
   const saveRegistration = ({
     email,
     fullName,
-    password,
     docType,
     docNumber,
     state,
@@ -96,7 +98,6 @@ export function ProfileProvider({ children }: PropsWithChildren) {
     persistProfile({
       ...profile,
       email: email.trim().toLowerCase(),
-      password,
       profileName: fullName.trim(),
       docType,
       docNumber,
@@ -110,10 +111,6 @@ export function ProfileProvider({ children }: PropsWithChildren) {
     persistProfile({ ...profile, profileImage: uri || null });
   };
 
-  const resetPassword = (newPassword: string) => {
-    persistProfile({ ...profile, password: newPassword });
-  };
-
   return (
     <ProfileContext.Provider
       value={{
@@ -121,7 +118,6 @@ export function ProfileProvider({ children }: PropsWithChildren) {
         saveProfileImage,
         updateProfile,
         saveRegistration,
-        resetPassword,
       }}
     >
       {children}
