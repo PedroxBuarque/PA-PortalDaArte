@@ -5,6 +5,7 @@ import {
   Modal,
   Platform,
   StyleSheet,
+  ScrollView,
   TouchableOpacity,
   useWindowDimensions,
   View,
@@ -30,10 +31,10 @@ import { useAuth } from './context/AuthContext';
 import { useSearch } from './context/SearchContext';
 import { useTheme } from './context/ThemeContext';
 import { useCart } from './context/CartContext';
-import { buildLoginHref, CART_ROUTE, DISCOVER_ROUTE, normalizePath, SETTINGS_ROUTE } from '../constants/auth-routes';
+import { buildLoginHref, CART_ROUTE, DISCOVER_ROUTE, isSearchableRoute, SETTINGS_ROUTE } from '../constants/auth-routes';
 import { PRIMARY_NAV_ITEMS, SETTINGS_NAV_ITEM } from '../constants/navigation';
 import BrandMark from './BrandMark';
-import { ModalMotionTouchable, PressMotion, StatePulse } from './animations/Motion';
+import { DESKTOP_BREAKPOINT, SMALL_PHONE_BREAKPOINT } from '../constants/responsive';
 
 export default function Header() {
   const [isMenuVisible, setIsMenuVisible] = useState(false);
@@ -45,7 +46,8 @@ export default function Header() {
   const [profileImage, setProfileImage] = useState<string | null>(null);
 
   const { width } = useWindowDimensions();
-  const compact = width < 900;
+  const compact = width < DESKTOP_BREAKPOINT;
+  const smallPhone = width < SMALL_PHONE_BREAKPOINT;
   const { query: searchText, setQuery: setSearchText } = useSearch();
   const { status, signOut } = useAuth();
   const { count: cartCount } = useCart();
@@ -55,7 +57,7 @@ export default function Header() {
   const pathname = usePathname();
   const URL_API = process.env.EXPO_PUBLIC_API_URL || 'http://127.0.0.1:8000';
   const { isLightMode, toggleTheme, theme } = useTheme();
-  const styles = getStyles(theme, compact);
+  const styles = getStyles(theme, compact, smallPhone);
 
   const isActive = (item: { id: string; route: string }) =>
     pathname === item.route || pathname.includes(item.id);
@@ -159,9 +161,10 @@ export default function Header() {
     return () => { active = false; };
   }, [pathname, isAuthenticated, URL_API]);
 
-  const isDiscoverScreen = normalizePath(pathname) === DISCOVER_ROUTE;
+  // Telas com lista própria (Descobrir, Favoritos, Contratações, Mensagens, Carrinho) já filtram em
+  // tempo real; Enter só leva a Descobrir nas demais telas.
   const handleSearch = () => {
-    if (!isDiscoverScreen) {
+    if (!isSearchableRoute(pathname)) {
       router.push({ pathname: DISCOVER_ROUTE, params: { search: searchText.trim() } } as any);
     }
   };
@@ -211,20 +214,22 @@ export default function Header() {
 
         <View style={styles.rightIcons}>
           {compact && isAuthenticated ? (
-            <PressMotion
+            <TouchableOpacity
               style={styles.iconButton}
               onPress={() => setIsNavigationVisible(true)}
-                accessibilityRole="button"
+              activeOpacity={0.8}
+              accessibilityRole="button"
               accessibilityLabel="Abrir navegação"
               accessibilityState={{ expanded: isNavigationVisible }}
             >
               <Menu size={20} color={theme.textPrimary} accessible={false} />
-            </PressMotion>
+            </TouchableOpacity>
           ) : null}
 
-          <PressMotion
+          <TouchableOpacity
             style={styles.iconButton}
             onPress={() => router.push(CART_ROUTE as any)}
+            activeOpacity={0.8}
             accessibilityRole="button"
             accessibilityLabel={cartCount ? `Carrinho, ${cartCount} ${cartCount === 1 ? 'serviço' : 'serviços'}` : 'Carrinho vazio'}
             accessibilityHint="Abre os serviços selecionados para compra"
@@ -235,12 +240,13 @@ export default function Header() {
                 <Text style={styles.cartBadgeText}>{cartCount > 9 ? '9+' : cartCount}</Text>
               </View>
             ) : null}
-          </PressMotion>
+          </TouchableOpacity>
 
           {isAuthenticated ? (
-            <PressMotion
+            <TouchableOpacity
               style={styles.iconButton}
               onPress={() => setIsNotificationsVisible(true)}
+              activeOpacity={0.8}
               accessibilityLabel={unreadNotifications.length ? 'Notificações, há mensagens não lidas' : 'Notificações'}
               accessibilityRole="button"
               accessibilityHint="Abre a lista de notificações"
@@ -248,35 +254,38 @@ export default function Header() {
             >
               <Bell size={20} color={theme.textSecondary} accessible={false} />
               {unreadNotifications.length > 0 ? <View style={styles.notificationDot} accessible={false} /> : null}
-            </PressMotion>
+            </TouchableOpacity>
           ) : null}
 
-          <PressMotion
+          <TouchableOpacity
             style={styles.iconButton}
             onPress={() => setIsMenuVisible(true)}
+            activeOpacity={0.8}
             accessibilityRole="button"
             accessibilityLabel="Configurações"
             accessibilityHint="Abre o menu de configurações"
             accessibilityState={{ expanded: isMenuVisible }}
           >
             <Settings size={20} color={theme.textSecondary} accessible={false} />
-          </PressMotion>
+          </TouchableOpacity>
 
           {isGuest ? (
-            <PressMotion
+            <TouchableOpacity
               style={styles.loginButton}
               onPress={() => router.push(buildLoginHref())}
+              activeOpacity={0.85}
               accessibilityRole="button"
               accessibilityLabel="Entrar"
               testID="header-login-button"
             >
               <LogIn size={16} color={theme.onAccent || '#FFFFFF'} accessible={false} />
               {!compact ? <Text style={styles.loginButtonText}>Entrar</Text> : null}
-            </PressMotion>
+            </TouchableOpacity>
           ) : (
-            <PressMotion
+            <TouchableOpacity
               style={styles.userAvatar}
               onPress={() => setIsAvatarMenuVisible(true)}
+              activeOpacity={0.8}
               accessibilityRole="button"
               accessibilityLabel="Menu da conta"
               accessibilityHint="Abre as opções da conta"
@@ -287,7 +296,7 @@ export default function Header() {
               ) : (
                 <Text style={styles.userAvatarText}>{userName}</Text>
               )}
-            </PressMotion>
+            </TouchableOpacity>
           )}
         </View>
       </View>
@@ -302,7 +311,7 @@ export default function Header() {
           accessibilityRole="button"
           accessibilityLabel="Fechar navegação"
         >
-          <ModalMotionTouchable visible={isNavigationVisible} offsetX={-12} offsetY={0} style={styles.drawer} activeOpacity={1} onPress={() => undefined} accessible={false} accessibilityRole="none">
+          <TouchableOpacity style={styles.drawer} activeOpacity={1} onPress={() => undefined} accessible={false} accessibilityRole="none">
             <View style={styles.drawerHeader}>
               <View style={{ flex: 1 }}>
                 <BrandMark inverse showTagline />
@@ -317,6 +326,7 @@ export default function Header() {
               </TouchableOpacity>
             </View>
 
+            <ScrollView style={styles.drawerScroll} contentContainerStyle={styles.drawerScrollContent} showsVerticalScrollIndicator={false}>
             <View style={styles.drawerList}>
               {PRIMARY_NAV_ITEMS.map((item) => {
                 const Icon = item.icon;
@@ -332,9 +342,9 @@ export default function Header() {
                     accessibilityRole="link"
                     accessibilityState={{ selected: active }}
                   >
-                    <StatePulse active={active} style={[styles.drawerItemIcon, active && styles.drawerItemIconActive]}>
+                    <View style={[styles.drawerItemIcon, active && styles.drawerItemIconActive]} accessible={false}>
                       <Icon size={19} color={active ? (theme.sidebarActiveText || theme.textPrimary) : (theme.sidebarMuted || theme.textSecondary)} accessible={false} />
-                    </StatePulse>
+                    </View>
                     <Text style={[styles.drawerItemText, active && styles.drawerItemTextActive]}>{item.label}</Text>
                   </TouchableOpacity>
                 );
@@ -355,13 +365,14 @@ export default function Header() {
               </View>
               <Text style={styles.drawerItemText}>Configurações</Text>
             </TouchableOpacity>
-          </ModalMotionTouchable>
+            </ScrollView>
+          </TouchableOpacity>
         </TouchableOpacity>
       </Modal>
 
       <Modal visible={isNotificationsVisible} transparent animationType="fade" onRequestClose={() => setIsNotificationsVisible(false)}>
         <TouchableOpacity style={styles.modalOverlay} activeOpacity={1} onPress={() => setIsNotificationsVisible(false)} accessibilityRole="button" accessibilityLabel="Fechar notificações">
-          <ModalMotionTouchable visible={isNotificationsVisible} activeOpacity={1} style={[styles.dropdownMenu, styles.notificationsMenu]} onPress={() => undefined} accessible={false} accessibilityRole="none">
+          <TouchableOpacity activeOpacity={1} style={[styles.dropdownMenu, styles.notificationsMenu]} onPress={() => undefined} accessible={false} accessibilityRole="none">
             <View style={styles.notificationsHeader}>
               <View>
                 <Text style={styles.dropdownTitle}>Notificações</Text>
@@ -401,13 +412,13 @@ export default function Header() {
                 <Text style={styles.notificationSubtitle}>Você não tem notificações novas.</Text>
               </View>
             )}
-          </ModalMotionTouchable>
+          </TouchableOpacity>
         </TouchableOpacity>
       </Modal>
 
       <Modal visible={isMenuVisible} transparent animationType="fade" onRequestClose={() => setIsMenuVisible(false)}>
         <TouchableOpacity style={styles.modalOverlay} activeOpacity={1} onPress={() => setIsMenuVisible(false)} accessibilityRole="button" accessibilityLabel="Fechar configurações">
-          <ModalMotionTouchable visible={isMenuVisible} activeOpacity={1} style={styles.dropdownMenu} onPress={() => undefined} accessible={false} accessibilityRole="none">
+          <TouchableOpacity activeOpacity={1} style={styles.dropdownMenu} onPress={() => undefined} accessible={false} accessibilityRole="none">
             <TouchableOpacity
               style={styles.dropdownItem}
               onPress={() => {
@@ -441,27 +452,27 @@ export default function Header() {
                 <Text style={styles.dropdownCaption}>Alternar aparência do sistema</Text>
               </View>
             </TouchableOpacity>
-          </ModalMotionTouchable>
+          </TouchableOpacity>
         </TouchableOpacity>
       </Modal>
 
       <Modal visible={isAvatarMenuVisible} transparent animationType="fade" onRequestClose={() => setIsAvatarMenuVisible(false)}>
         <TouchableOpacity style={styles.modalOverlay} activeOpacity={1} onPress={() => setIsAvatarMenuVisible(false)} accessibilityRole="button" accessibilityLabel="Fechar menu da conta">
-          <ModalMotionTouchable visible={isAvatarMenuVisible} activeOpacity={1} style={styles.accountMenu} onPress={() => undefined} accessible={false} accessibilityRole="none">
+          <TouchableOpacity activeOpacity={1} style={styles.accountMenu} onPress={() => undefined} accessible={false} accessibilityRole="none">
             <TouchableOpacity style={styles.dropdownItem} onPress={handleLogout} accessibilityRole="button" accessibilityLabel="Sair da conta">
               <View style={styles.iconWrapper} accessible={false}>
                 <LogOut size={18} color={theme.danger || '#B42318'} accessible={false} />
               </View>
               <Text style={[styles.dropdownText, { color: theme.danger || '#B42318' }]}>Sair da conta</Text>
             </TouchableOpacity>
-          </ModalMotionTouchable>
+          </TouchableOpacity>
         </TouchableOpacity>
       </Modal>
     </View>
   );
 }
 
-const getStyles = (theme: any, compact: boolean) => StyleSheet.create({
+const getStyles = (theme: any, compact: boolean, smallPhone: boolean) => StyleSheet.create({
   header: {
     minHeight: 72,
     backgroundColor: theme.headerBg,
@@ -476,6 +487,7 @@ const getStyles = (theme: any, compact: boolean) => StyleSheet.create({
   headerCompact: { paddingHorizontal: 12, paddingTop: 10, paddingBottom: 12, gap: 9 },
   topRow: {
     flexDirection: 'row',
+    flexWrap: smallPhone ? 'wrap' : 'nowrap',
     alignItems: 'center',
     width: '100%',
     gap: 15,
@@ -484,7 +496,7 @@ const getStyles = (theme: any, compact: boolean) => StyleSheet.create({
     paddingVertical: 0,
     paddingHorizontal: 0,
   },
-  brandSlot: { flexShrink: 0, minWidth: compact ? 0 : 220, marginRight: compact ? 'auto' : 8 },
+  brandSlot: { flexShrink: 1, minWidth: 0, maxWidth: '100%', marginRight: compact ? 'auto' : 8 },
   searchBar: {
     flex: 1,
     maxWidth: 640,
@@ -500,7 +512,7 @@ const getStyles = (theme: any, compact: boolean) => StyleSheet.create({
   },
   searchBarCompact: { width: '100%', maxWidth: '100%', minWidth: 0, height: 46, marginTop: 1 },
   searchInput: { flex: 1, marginLeft: 9, color: theme.textPrimary, fontSize: 13, minWidth: 0 },
-  rightIcons: { flexDirection: 'row', alignItems: 'center', gap: 7, marginLeft: 'auto' },
+  rightIcons: { flexDirection: 'row', alignItems: 'center', justifyContent: smallPhone ? 'space-between' : 'flex-end', width: smallPhone ? '100%' : undefined, gap: 7, marginLeft: smallPhone ? 0 : 'auto', minWidth: 0 },
   iconButton: {
     width: 40,
     height: 40,
@@ -542,7 +554,7 @@ const getStyles = (theme: any, compact: boolean) => StyleSheet.create({
   },
   dropdownMenu: {
     position: 'absolute',
-    top: compact ? 118 : 66,
+    top: smallPhone ? 180 : compact ? 118 : 66,
     right: compact ? 14 : 72,
     width: compact ? undefined : 240,
     left: compact ? 14 : undefined,
@@ -559,7 +571,7 @@ const getStyles = (theme: any, compact: boolean) => StyleSheet.create({
   },
   notificationsMenu: { width: compact ? undefined : 340, maxWidth: compact ? undefined : 360, right: compact ? 14 : 118 },
   accountMenu: {
-    position: 'absolute', top: compact ? 118 : 66, right: compact ? 14 : 26,
+    position: 'absolute', top: smallPhone ? 180 : compact ? 118 : 66, right: compact ? 14 : 26,
     width: compact ? 210 : 220, backgroundColor: theme.cardBg, borderRadius: 14,
     paddingVertical: 7, borderWidth: 1, borderColor: theme.borderColor,
     ...Platform.select({ web: { boxShadow: `0 16px 38px ${theme.shadowColor || 'rgba(0,0,0,0.16)'}` }, default: { elevation: 12 } }),
@@ -603,6 +615,8 @@ const getStyles = (theme: any, compact: boolean) => StyleSheet.create({
   drawerHeader: { flexDirection: 'row', alignItems: 'center', gap: 12, paddingHorizontal: 5, marginBottom: 24 },
   drawerTitle: { color: theme.sidebarText || theme.textPrimary, fontSize: 22, fontWeight: '900', fontFamily: 'serif' },
   drawerSubtitle: { color: theme.sidebarMuted || theme.textSecondary, fontSize: 11, marginTop: 2 },
+  drawerScroll: { flex: 1, minHeight: 0 },
+  drawerScrollContent: { flexGrow: 1, paddingBottom: 16 },
   drawerList: { gap: 6 },
   drawerItem: {
     minHeight: 50, flexDirection: 'row', alignItems: 'center', paddingHorizontal: 9,

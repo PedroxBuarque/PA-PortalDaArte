@@ -21,10 +21,12 @@ import {
 
 // Importações dos Componentes e do Contexto
 import Header from "../../../components/Header";
-import { FadeSlide, PressMotion } from "../../../components/animations/Motion";
 import Sidebar from "../../../components/Sidebar";
+import { DESKTOP_BREAKPOINT, SMALL_PHONE_BREAKPOINT } from "../../../constants/responsive";
 import { useTheme } from "../../../components/context/ThemeContext";
 import { useFavorites } from "../../../components/context/FavoritesContext";
+import { matchesSearch, useSearchTerms } from "../../../components/context/SearchContext";
+import SearchNoResults from "../../../components/SearchNoResults";
 import { DISCOVER_ROUTE } from "../../../constants/auth-routes";
 
 import { VLibrasText as Text } from '../../../components/accessibility/VLibrasText';
@@ -65,13 +67,16 @@ const formatPrice = (value: number) => `R$ ${Number(value).toLocaleString("pt-BR
 export default function IndexScreen() {
   const { theme, isLightMode } = useTheme();
   const { width } = useWindowDimensions();
-  const compact = width < 900;
-  const styles = getStyles(theme, compact);
+  const compact = width < DESKTOP_BREAKPOINT;
+  const smallPhone = width < SMALL_PHONE_BREAKPOINT;
+  const styles = getStyles(theme, compact, smallPhone);
   const router = useRouter();
   const { favoriteArtists, isHydrated, removeFavorite } = useFavorites();
 
   // Fotos atuais vindas da API (por id). Têm prioridade sobre a foto guardada no aparelho.
   const [photos, setPhotos] = React.useState<Record<string, string>>({});
+  // Texto extra de cada favorito (categorias, estilos, instrumentos e serviços) vindo da API, só para a pesquisa.
+  const [details, setDetails] = React.useState<Record<string, string>>({});
   const photosRequested = React.useRef(false);
   React.useEffect(() => {
     if (!isHydrated || favoriteArtists.length === 0 || photosRequested.current) return;
@@ -84,11 +89,18 @@ export default function IndexScreen() {
         const rows = Array.isArray(payload) ? payload : payload?.artistas;
         if (!active || !response.ok || !Array.isArray(rows)) return;
         const found: Record<string, string> = {};
+        const foundDetails: Record<string, string> = {};
         rows.forEach((row: any) => {
           const url = row?.foto_perfil_url ?? row?.foto_url ?? row?.avatar_url ?? row?.profile_image;
           if (row?.id !== undefined && typeof url === "string" && url) found[String(row.id)] = url;
+          if (row?.id !== undefined) {
+            const services = Array.isArray(row?.servicos) ? row.servicos.map((s: any) => [s?.titulo, s?.descricao]) : [];
+            foundDetails[String(row.id)] = [row?.categoria_atuacao, row?.categorias, row?.estilo_musical, row?.instrumentos, services]
+              .flat(3).filter(Boolean).join(" ");
+          }
         });
         setPhotos(found);
+        setDetails(foundDetails);
       } catch {
         // Sem rede: continua com a foto guardada ou o ícone da categoria.
       }
@@ -99,7 +111,13 @@ export default function IndexScreen() {
   }, [isHydrated, favoriteArtists.length]);
 
   const total = favoriteArtists.length;
-  const counterText = `${total} ${total === 1 ? "artista salvo" : "artistas salvos"}`;
+  // Pesquisa do Header: nome, categoria, estilo, cidade e (quando a API respondeu) instrumentos e serviços.
+  const { query, terms, hasQuery, clear } = useSearchTerms();
+  const visibleArtists = favoriteArtists.filter((item) =>
+    matchesSearch(terms, item.name, item.category, item.style, item.city, item.state, details[String(item.id)]));
+  const counterText = hasQuery
+    ? `${visibleArtists.length} de ${total} ${total === 1 ? "artista salvo" : "artistas salvos"}`
+    : `${total} ${total === 1 ? "artista salvo" : "artistas salvos"}`;
 
   return (
     <SafeAreaView style={styles.container}>
@@ -151,9 +169,11 @@ export default function IndexScreen() {
                     <Text style={styles.btnContractText}>Descobrir artistas</Text>
                   </TouchableOpacity>
                 </View>
+              ) : visibleArtists.length === 0 ? (
+                <SearchNoResults query={query} onClear={clear} />
               ) : (
                 <View style={styles.cardsContainer}>
-                  {favoriteArtists.map((item, index) => {
+                  {visibleArtists.map((item) => {
                     const visual = CATEGORY_VISUALS[item.category] ?? DEFAULT_VISUAL;
                     const IconComponent = visual.icon;
                     const avatarBg = isLightMode ? visual.lightBg : visual.darkBg;
@@ -163,8 +183,7 @@ export default function IndexScreen() {
                         : item.category;
 
                     return (
-                      <FadeSlide key={String(item.id)} index={index} enabled={index < 10}>
-                      <View style={styles.card}>
+                      <View key={String(item.id)} style={styles.card}>
                         <View style={styles.cardLeftGroup}>
                           <FavoriteAvatar
                             id={item.id}
@@ -204,8 +223,9 @@ export default function IndexScreen() {
                             )}
                           </Text>
                           <View style={styles.actionButtonsRow}>
-                           <PressMotion
+                           <TouchableOpacity
                            style={styles.btnContract}
+  activeOpacity={0.8}
   onPress={() =>
     router.push({
       pathname: "/pages/contratacoes/Contratar",
@@ -217,21 +237,21 @@ export default function IndexScreen() {
                              accessibilityRole="button"
 >
   <Text style={styles.btnContractText}>Contratar</Text>
-</PressMotion>
+</TouchableOpacity>
 
-                            <PressMotion
+                            <TouchableOpacity
                               style={styles.btnFavoriteActive}
+                              activeOpacity={0.8}
                               onPress={() => removeFavorite(item.id)}
                               accessibilityLabel={`Remover ${item.name} dos favoritos`}
                               testID={`remove-favorite-${item.id}`}
                               accessibilityRole="button"
                             >
                               <Heart size={16} color={theme.accent} fill={theme.accent} />
-                            </PressMotion>
+                            </TouchableOpacity>
                           </View>
                         </View>
                       </View>
-                      </FadeSlide>
                     );
                   })}
                 </View>
@@ -244,15 +264,14 @@ export default function IndexScreen() {
   );
 }
 
-const getStyles = (theme: any, compact: boolean) =>
+const getStyles = (theme: any, compact: boolean, smallPhone: boolean) =>
   StyleSheet.create({
     container: {
       flex: 1,
       backgroundColor: theme.mainBg,
       ...(Platform.select({
         web: {
-          height: "100vh" as any,
-          overflow: "hidden",
+          ...(compact ? { minHeight: "100dvh" as any } : { height: "100vh" as any, overflow: "hidden" }),
         },
       }) as any),
     },
@@ -262,8 +281,7 @@ const getStyles = (theme: any, compact: boolean) =>
       backgroundColor: theme.mainBg,
       ...(Platform.select({
         web: {
-          height: "100vh" as any,
-          overflow: "hidden",
+          ...(compact ? { minHeight: "100dvh" as any } : { height: "100vh" as any, overflow: "hidden" }),
         },
       }) as any),
     },
@@ -271,12 +289,9 @@ const getStyles = (theme: any, compact: boolean) =>
       flex: 1,
       backgroundColor: theme.mainBg,
       ...(Platform.select({
-        web: {
-          height: "100vh" as any,
-          display: "flex",
-          flexDirection: "column",
-          overflow: "hidden",
-        },
+        web: compact
+          ? { minHeight: 0, display: "flex", flexDirection: "column" }
+          : { height: "100vh" as any, display: "flex", flexDirection: "column", overflow: "hidden" },
       }) as any),
     },
     scrollView: {
@@ -293,7 +308,10 @@ const getStyles = (theme: any, compact: boolean) =>
     },
     contentWrapper: {
       flex: 1,
-      paddingHorizontal: compact ? 18 : 32,
+      width: "100%",
+      maxWidth: 1120,
+      alignSelf: "center",
+      paddingHorizontal: smallPhone ? 14 : compact ? 18 : 32,
       paddingTop: compact ? 20 : 24,
       paddingBottom: 24,
     },
@@ -315,7 +333,7 @@ const getStyles = (theme: any, compact: boolean) =>
     },
     collectionEyebrow: { color: theme.artGold || theme.accent, fontSize: 9, fontWeight: '900', letterSpacing: 1.4, marginBottom: 5 },
     pageTitle: {
-      fontSize: compact ? 24 : 29,
+      fontSize: smallPhone ? 21 : compact ? 24 : 29,
       lineHeight: compact ? 29 : 34,
       fontWeight: '900',
       color: theme.heroText || '#FFFFFF',
@@ -384,13 +402,13 @@ const getStyles = (theme: any, compact: boolean) =>
     },
     cardLeftGroup: {
       flexDirection: "row",
-      alignItems: "center",
+      alignItems: smallPhone ? "flex-start" : "center",
       flex: 1,
       minWidth: 0,
     },
     avatarContainer: {
-      width: 58,
-      height: 58,
+      width: smallPhone ? 50 : 58,
+      height: smallPhone ? 50 : 58,
       borderRadius: 18,
       alignItems: "center",
       justifyContent: "center",
@@ -407,7 +425,7 @@ const getStyles = (theme: any, compact: boolean) =>
       minWidth: 0,
     },
     artistName: {
-      fontSize: 18,
+      fontSize: smallPhone ? 16 : 18,
       fontWeight: "900",
       fontFamily: 'serif',
       color: theme.textPrimary,

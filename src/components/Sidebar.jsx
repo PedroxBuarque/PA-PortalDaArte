@@ -1,21 +1,40 @@
-import React from 'react';
-import { Platform, StyleSheet, View } from 'react-native';
+import React, { useEffect, useState } from 'react';
+import { Platform, ScrollView, StyleSheet, View, TouchableOpacity } from 'react-native';
+import AsyncStorage from '@react-native-async-storage/async-storage';
 import { router, usePathname } from 'expo-router';
-import { Sparkles } from 'lucide-react-native';
+import { ShieldCheck, Sparkles } from 'lucide-react-native';
 import { PRIMARY_NAV_ITEMS, SETTINGS_NAV_ITEM } from '../constants/navigation';
 import { useTheme } from './context/ThemeContext';
 import { useAuth } from './context/AuthContext';
 import { VLibrasText as Text } from './accessibility/VLibrasText';
 import BrandMark from './BrandMark';
-import { PressMotion, StatePulse } from './animations/Motion';
 
 export const MENU_ITEMS = PRIMARY_NAV_ITEMS;
+const URL_API = process.env.EXPO_PUBLIC_API_URL || 'http://127.0.0.1:8000';
 
 export default function Sidebar() {
   const { theme } = useTheme();
   const { status, requireAuth } = useAuth();
   const pathname = usePathname();
   const styles = getStyles(theme);
+  const [isAdmin, setIsAdmin] = useState(false);
+
+  useEffect(() => {
+    let ativo = true;
+    (async () => {
+      try {
+        const token = await AsyncStorage.getItem('access_token');
+        if (!token) return;
+        const resposta = await fetch(`${URL_API}/api/admin/verificar`, {
+          headers: { Authorization: `Bearer ${token}` },
+        });
+        if (ativo) setIsAdmin(resposta.ok);
+      } catch {
+        if (ativo) setIsAdmin(false);
+      }
+    })();
+    return () => { ativo = false; };
+  }, [status]);
 
   const isActive = (item) => pathname === item.route || pathname.includes(item.id);
 
@@ -32,37 +51,40 @@ export default function Sidebar() {
     const Icon = item.icon;
     const active = isActive(item);
     return (
-      <PressMotion
+      <TouchableOpacity
         key={item.id}
         style={[styles.menuItem, active && styles.menuItemActive]}
         onPress={() => handleNavigation(item)}
+        activeOpacity={0.78}
         accessibilityRole="link"
         accessibilityLabel={item.label}
         accessibilityState={{ selected: active }}
       >
-        <StatePulse active={active} style={[styles.iconContainer, active && styles.iconContainerActive]}>
+        <View style={[styles.iconContainer, active && styles.iconContainerActive]} accessible={false}>
           <Icon
             size={18}
             color={active ? (theme.sidebarActiveText || theme.textPrimary) : (theme.sidebarMuted || theme.textSecondary)}
             accessible={false}
           />
-        </StatePulse>
+        </View>
         <Text style={[styles.menuText, active && styles.menuTextActive]}>{item.label}</Text>
         {active ? <View style={styles.activeDot} accessible={false} /> : null}
-      </PressMotion>
+      </TouchableOpacity>
     );
   };
 
   return (
     <View style={styles.sidebar} accessibilityLabel="Navegação principal">
-      <PressMotion
+      <ScrollView style={styles.sidebarScroll} contentContainerStyle={styles.sidebarScrollContent} showsVerticalScrollIndicator={false}>
+      <TouchableOpacity
         onPress={() => router.navigate('/pages/explorar/explorar')}
+        activeOpacity={0.82}
         style={styles.brandContainer}
         accessibilityRole="link"
         accessibilityLabel="Portal da Arte, ir para Descobrir"
       >
         <BrandMark inverse />
-      </PressMotion>
+      </TouchableOpacity>
 
       <Text style={styles.sectionLabel}>EXPLORAR</Text>
       <View style={styles.menuList}>{PRIMARY_NAV_ITEMS.map(renderItem)}</View>
@@ -79,7 +101,13 @@ export default function Sidebar() {
       </View>
 
       <View style={styles.footerDivider} />
+      {isAdmin ? (
+        <View style={styles.footerMenu}>
+          {renderItem({ id: 'admin', label: 'Admin', route: '/pages/admin/admin', icon: ShieldCheck, private: true })}
+        </View>
+      ) : null}
       <View style={styles.footerMenu}>{renderItem(SETTINGS_NAV_ITEM)}</View>
+      </ScrollView>
     </View>
   );
 }
@@ -96,6 +124,8 @@ const getStyles = (theme) =>
       borderRightColor: theme.sidebarBorder || theme.borderColor,
       ...Platform.select({ web: { boxShadow: `5px 0 20px ${theme.shadowColor}` } }),
     },
+    sidebarScroll: { flex: 1, minHeight: 0 },
+    sidebarScrollContent: { flexGrow: 1 },
     brandContainer: {
       paddingHorizontal: 7,
       paddingVertical: 6,

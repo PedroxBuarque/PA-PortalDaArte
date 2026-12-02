@@ -2,6 +2,7 @@ import React, { useCallback, useState } from 'react';
 import {
   ActivityIndicator,
   Platform,
+  Pressable,
   SafeAreaView,
   ScrollView,
   StatusBar,
@@ -14,9 +15,11 @@ import { useFocusEffect, useRouter } from 'expo-router';
 
 import CardContratacao, { type Contratacao } from '../../../components/contratacoes/CardContratacao';
 import Header from '../../../components/Header';
-import { FadeSlide, PressMotion, StatePulse } from '../../../components/animations/Motion';
 import Sidebar from '../../../components/Sidebar';
+import { DESKTOP_BREAKPOINT, SMALL_PHONE_BREAKPOINT } from '../../../constants/responsive';
 import { useTheme } from '../../../components/context/ThemeContext';
+import { matchesSearch, useSearchTerms } from '../../../components/context/SearchContext';
+import SearchNoResults from '../../../components/SearchNoResults';
 import { VLibrasText as Text } from '../../../components/accessibility/VLibrasText';
 import {
   formatarDataProposta,
@@ -59,12 +62,14 @@ export default function ContratacoesScreen() {
   const router = useRouter();
   const { theme, isLightMode } = useTheme();
   const { width } = useWindowDimensions();
-  const compact = width < 900;
-  const styles = getStyles(theme, compact);
+  const compact = width < DESKTOP_BREAKPOINT;
+  const narrow = width < SMALL_PHONE_BREAKPOINT;
+  const styles = getStyles(theme, compact, narrow);
   const [items, setItems] = useState<PropostaApi[]>([]);
   const [filtro, setFiltro] = useState<Filtro>('Todas');
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState('');
+  const { query, terms, hasQuery, clear } = useSearchTerms();
 
   const carregar = useCallback(async (initial = false) => {
     if (initial) { setLoading(true); setError(''); }
@@ -88,7 +93,11 @@ export default function ContratacoesScreen() {
       return () => { active = false; clearInterval(timer); };
     }, [carregar])
   );
-  const exibidos = items.filter((item) => filtro === 'Todas' || statusPropostaLabel(item) === filtro);
+  // Filtro por status + pesquisa do Header (artista, cliente, serviço, descrição, local, categoria e status).
+  const exibidos = items.filter((item) =>
+    (filtro === 'Todas' || statusPropostaLabel(item) === filtro) &&
+    matchesSearch(terms, item.artista_nome, item.contratante_nome, item.servico_titulo, item.descricao_escopo,
+      item.local_ou_modalidade, item.categoria_atuacao, statusPropostaLabel(item)));
 
   return (
     <SafeAreaView style={styles.container}>
@@ -120,20 +129,18 @@ export default function ContratacoesScreen() {
 
               <View style={styles.filters} accessibilityLabel="Filtros de contratações">
                 {FILTROS.map((f) => (
-                  <PressMotion key={f} accessibilityRole="button" accessibilityState={{ selected: filtro === f }}
+                  <Pressable key={f} accessibilityRole="button" accessibilityState={{ selected: filtro === f }}
                     onPress={() => setFiltro(f)}
                     style={[styles.filter, { backgroundColor: filtro === f ? theme.accent : theme.cardBg,
                       borderColor: filtro === f ? theme.accent : theme.borderColor }]}>
-                    <StatePulse active={filtro === f}>
-                      <Text style={{ color: filtro === f ? (theme.onAccent || '#FFFFFF') : theme.textPrimary, fontWeight: '800', fontSize: 12 }}>
-                        {f}
-                      </Text>
-                    </StatePulse>
-                  </PressMotion>
+                    <Text style={{ color: filtro === f ? (theme.onAccent || '#FFFFFF') : theme.textPrimary, fontWeight: '800', fontSize: 12 }}>
+                      {f}
+                    </Text>
+                  </Pressable>
                 ))}
-                <PressMotion onPress={() => void carregar(true)} accessibilityRole="button" style={styles.refresh}>
+                <Pressable onPress={() => void carregar(true)} accessibilityRole="button" style={styles.refresh}>
                   <Text style={{ color: theme.accent, fontWeight: '800', fontSize: 12 }}>Atualizar</Text>
-                </PressMotion>
+                </Pressable>
               </View>
               {loading ? (
                 <View style={styles.stateBox} accessibilityLiveRegion="polite">
@@ -147,6 +154,8 @@ export default function ContratacoesScreen() {
                     Tentar novamente
                   </Text>
                 </View>
+              ) : exibidos.length === 0 && hasQuery && items.length > 0 ? (
+                <SearchNoResults query={query} onClear={clear} />
               ) : exibidos.length === 0 ? (
                 <View style={styles.stateBox}>
                   <Text style={styles.emptyTitle}>Nenhuma contratação neste filtro</Text>
@@ -154,11 +163,11 @@ export default function ContratacoesScreen() {
                 </View>
               ) : (
                 <View style={styles.cardsContainer}>
-                  {exibidos.map((item, index) => {
+                  {exibidos.map((item) => {
                     const card = toCard(item);
                     return (
-                      <FadeSlide key={card.id} index={index} enabled={index < 10} replayKey={filtro}>
                       <CardContratacao
+                        key={card.id}
                         item={card}
                         onPress={() =>
                           router.push({
@@ -167,7 +176,6 @@ export default function ContratacoesScreen() {
                           })
                         }
                       />
-                      </FadeSlide>
                     );
                   })}
                 </View>
@@ -180,24 +188,25 @@ export default function ContratacoesScreen() {
   );
 }
 
-const getStyles = (theme: any, compact: boolean) => StyleSheet.create({
+const getStyles = (theme: any, compact: boolean, narrow: boolean) => StyleSheet.create({
   container: {
     flex: 1,
     backgroundColor: theme.mainBg,
-    ...Platform.select({ web: { height: '100vh' as any, overflow: 'hidden' } }),
+    ...Platform.select({ web: compact ? { minHeight: '100dvh' as any } : { height: '100vh' as any, overflow: 'hidden' } }),
   },
   dashboardContainer: { flex: 1, flexDirection: 'row', backgroundColor: theme.mainBg },
   mainContent: {
     flex: 1,
     backgroundColor: theme.mainBg,
-    ...Platform.select({ web: { height: '100vh' as any, display: 'flex', flexDirection: 'column', overflow: 'hidden' } }),
+    minWidth: 0,
+    ...Platform.select({ web: compact ? { minHeight: 0 } : { height: '100vh' as any, display: 'flex', flexDirection: 'column', overflow: 'hidden' } }),
   },
   scrollView: { flex: 1 },
   scrollContentContainer: { flexGrow: 1 },
-  contentWrapper: { flex: 1, width: '100%', maxWidth: 1080, alignSelf: 'center', paddingHorizontal: compact ? 18 : 32, paddingTop: compact ? 20 : 28, paddingBottom: 32 },
+  contentWrapper: { flex: 1, width: '100%', maxWidth: 1080, alignSelf: 'center', paddingHorizontal: narrow ? 14 : compact ? 18 : 32, paddingTop: compact ? 20 : 28, paddingBottom: 32 },
   pageHeader: {
     marginBottom: 22, backgroundColor: theme.heroBg || theme.textPrimary, borderRadius: 24,
-    padding: compact ? 18 : 24, flexDirection: 'row', alignItems: 'center', gap: 16, overflow: 'hidden',
+    padding: compact ? 18 : 24, flexDirection: narrow ? 'column' : 'row', alignItems: narrow ? 'flex-start' : 'center', gap: 16, overflow: 'hidden',
     ...Platform.select({ web: { boxShadow: `0 16px 38px ${theme.shadowStrong || theme.shadowColor}` } }),
   },
   headerIcon: { width: 48, height: 48, borderRadius: 16, alignItems: 'center', justifyContent: 'center', backgroundColor: theme.accent, transform: [{ rotate: '-4deg' }] },

@@ -1,20 +1,22 @@
 import React, { useCallback, useDeferredValue, useEffect, useMemo, useRef, useState } from "react";
 import { FlatList, Image, Modal, PanResponder, Platform, SafeAreaView, ScrollView, StatusBar, StyleSheet, TouchableOpacity, useWindowDimensions, View } from 'react-native';
 import { AccessibleTextInput as TextInput } from '../../../components/accessibility/AccessibleTextInput';
+import AsyncStorage from '@react-native-async-storage/async-storage';
 import Header from "../../../components/Header";
-import { FadeSlide, MotionPresence, PressMotion, StatePulse } from "../../../components/animations/Motion";
 import Sidebar from "../../../components/Sidebar";
+import { DESKTOP_BREAKPOINT, MOBILE_BREAKPOINT } from "../../../constants/responsive";
 import { useTheme } from "../../../components/context/ThemeContext";
 import { useFocusEffect, useLocalSearchParams, useRouter } from "expo-router";
 import { useAuth } from "../../../components/context/AuthContext";
-import { useSearch } from "../../../components/context/SearchContext";
+import { normalizeSearchText, parseSearchTerms, useSearch } from "../../../components/context/SearchContext";
 import { useFavorites } from "../../../components/context/FavoritesContext";
-import { useCart } from "../../../components/context/CartContext";
-import { ARTIST_PROFILE_ROUTE, DISCOVER_ROUTE, FAVORITES_ROUTE } from "../../../constants/auth-routes";
+import { toCartItem, useCart } from "../../../components/context/CartContext";
+import { ARTIST_PROFILE_ROUTE, DISCOVER_ROUTE } from "../../../constants/auth-routes";
 import { buildCategoryOptions, categoryKey } from "../../../constants/artist-categories";
 import { ArrowUpRight, ShoppingBag, SlidersHorizontal, Sparkles } from "lucide-react-native";
 
 import { VLibrasText as Text } from '../../../components/accessibility/VLibrasText';
+import { portfolioNotice } from '../../../services/portfolio';
 const URL_API = process.env.EXPO_PUBLIC_API_URL || "http://127.0.0.1:8000";
 
 // Geocodificação de cidades para calcular distância em linha reta.
@@ -133,7 +135,7 @@ const textOrEmpty = (...values: any[]): string => {
 };
 
 // Remove acentos e caixa para comparar textos na pesquisa.
-const foldText = (value: string) => value.normalize("NFD").replace(/[\u0300-\u036f]/g, "").toLowerCase();
+const foldText = normalizeSearchText; // mesmo critério de busca de todas as telas (SearchContext)
 
 const toText = (value: any): string => {
   if (typeof value === "string" || typeof value === "number") return String(value);
@@ -315,7 +317,7 @@ export default function ExplorarScreen() {
   const { theme, isLightMode } = useTheme();
   const styles = getStyles(theme) as any;
   const { width, height } = useWindowDimensions();
-  const isMobile = width < 900;
+  const isMobile = width < MOBILE_BREAKPOINT;
   const isCompactViewport = !isMobile && height <= 820;
   // Em telas realmente largas o filtro pode ocupar uma coluna lateral.
   // Em notebooks e telas menores ele abre como painel/modal para nunca espremer os cards.
@@ -324,7 +326,7 @@ export default function ExplorarScreen() {
   const router = useRouter();
   const { requireAuth, status } = useAuth();
   // Visitante vê o layout público (sem Sidebar); a Sidebar só entra com a sessão autenticada.
-  const showSidebar = !isMobile && status === "authenticated";
+  const showSidebar = width >= DESKTOP_BREAKPOINT && status === "authenticated";
   // O texto vem da barra de pesquisa do Header (contexto compartilhado). useDeferredValue mantém
   // a digitação fluida: o campo atualiza na hora e a lista acompanha logo em seguida.
   const { query, setQuery } = useSearch();
@@ -362,9 +364,16 @@ export default function ExplorarScreen() {
   const [filtersVisible, setFiltersVisible] = useState(false);
   const [filterModalVisible, setFilterModalVisible] = useState(false);
   const [visibleCount, setVisibleCount] = useState(6);
-  const { favoriteIds, isFavorite, addFavorite, removeFavorite, whenReady } = useFavorites();
+  const { favoriteIds, isFavorite, addFavorite, removeFavorite, whenReady, isHydrated } = useFavorites();
   const { addItem, hasService } = useCart();
   const [cartNotice, setCartNotice] = useState("");
+  const [aiPrompt, setAiPrompt] = useState("");
+  const [aiSearch, setAiSearch] = useState(false);
+  const [aiBusy, setAiBusy] = useState(false);
+  const [aiNotice, setAiNotice] = useState("");
+  const [recIds, setRecIds] = useState<number[] | null>(null);
+  const [recomendando, setRecomendando] = useState(false);
+  const [recNotice, setRecNotice] = useState("");
 
   const showFilterSidebar = canUseFilterSidebar && filtersVisible;
   // O grid considera a largura REAL disponível depois da navegação e do painel de filtros.
@@ -373,7 +382,7 @@ export default function ExplorarScreen() {
     - (showSidebar ? 236 : 0)
     - (showFilterSidebar ? 330 : 0)
     - (isMobile ? 28 : 48);
-  const gridColumns = estimatedContentWidth >= 1220 ? 3 : estimatedContentWidth >= 760 ? 2 : 1;
+  const gridColumns = estimatedContentWidth >= 1120 ? 3 : estimatedContentWidth >= 660 ? 2 : 1;
 
   const activeFilterCount = useMemo(() => {
     let count = 0;
@@ -587,9 +596,12 @@ export default function ExplorarScreen() {
   // RECOMENDAÇÃO SIMULADA APLICADA AQUI
   const filteredArtists = useMemo(() => {
     // Cada palavra digitada precisa aparecer em nome, estilo, instrumento ou serviços (ex.: "violão forró").
-    const searchTerms = foldText(searchQuery).split(/\s+/).filter(Boolean);
+    const searchTerms = parseSearchTerms(searchQuery);
     const result = artists.filter((artist) => {
-      const matchesSearch = searchTerms.every((term) => artist.searchableText.includes(term));
+      // Busca com IA: qualquer termo interpretado já é suficiente; na busca comum, todos devem aparecer.
+      const matchesSearch = searchTerms.length === 0 || (aiSearch
+        ? searchTerms.some((term) => artist.searchableText.includes(term))
+        : searchTerms.every((term) => artist.searchableText.includes(term)));
       // Categoria = nome real cadastrado no Perfil (principal ou "categorias e estilos").
       const matchesCategory =
         activeCategory === ALL_CATEGORIES || artist.categoryKeys.includes(categoryKey(activeCategory));
@@ -608,7 +620,7 @@ export default function ExplorarScreen() {
       );
     });
 
-    return [...result].sort((a, b) => {
+    const ordenados = [...result].sort((a, b) => {
       if (sort === "priceAsc") return a.price - b.price;
       if (sort === "priceDesc") return b.price - a.price;
       if (sort === "distance") {
@@ -616,11 +628,17 @@ export default function ExplorarScreen() {
         const bDistance = Number.isFinite(b.distanceKm) ? b.distanceKm : Number.POSITIVE_INFINITY;
         return aDistance - bDistance;
       }
-      
+
       // Ordena pelas avaliações reais retornadas pela API; perfis sem avaliação ficam no fim.
       return b.rating - a.rating;
     });
-  }, [artists, searchQuery, activeCategory, modality, activeService, numericMin, numericMax, ratingFilter, distance, sort, location]);
+    if (recIds && recIds.length > 0) {
+      const rank = new Map(recIds.map((id, indice) => [id, indice]));
+      return [...ordenados].sort((a, b) =>
+        (rank.get(a.id) ?? Number.MAX_SAFE_INTEGER) - (rank.get(b.id) ?? Number.MAX_SAFE_INTEGER));
+    }
+    return ordenados;
+  }, [artists, searchQuery, aiSearch, recIds, activeCategory, modality, activeService, numericMin, numericMax, ratingFilter, distance, sort, location]);
 
   useEffect(() => {
     setVisibleCount(6);
@@ -637,8 +655,6 @@ export default function ExplorarScreen() {
     location,
   ]);
 
-  // Não reinicia em cada refresh/poll da API, nem a cada tecla da pesquisa.
-  const filterMotionKey = [activeCategory, modality, activeService, ratingFilter, distance, sort, location].join('|');
   const visibleArtists = filteredArtists.slice(0, visibleCount);
   const hasMore = visibleCount < filteredArtists.length;
 
@@ -651,18 +667,22 @@ export default function ExplorarScreen() {
 
   // Favoritar e abrir o perfil completo exigem conta. Visitante é levado à tela de login, que guarda a
   // intenção (?redirect=) para retomar de onde parou depois de entrar.
-  // Coração: visitante vai ao login. Logado, ♡ adiciona o artista aos favoritos e leva para a tela de
-  // Favoritos; ♥ (já favoritado) remove e permanece em Descobrir.
-  const toggleFavorite = (artist: Artist) =>
-    requireAuth(async () => {
-      await whenReady();
-      if (isFavorite(artist.id)) {
-        await removeFavorite(artist.id);
-        return;
-      }
-      await addFavorite(artist);
-      router.push(FAVORITES_ROUTE as any);
-    }, DISCOVER_ROUTE, "login");
+  // Coração: favoritar/desfavoritar NUNCA navega: o usuário continua na mesma página, com a lista, os
+  // filtros e a rolagem intactos. O coração muda na hora (atualização otimista no FavoritesContext).
+  // Visitante é levado ao login e volta a Descobrir depois de entrar.
+  const applyFavoriteToggle = async (artist: Artist) => {
+    if (!isHydrated) await whenReady();
+    if (isFavorite(artist.id)) await removeFavorite(artist.id);
+    else await addFavorite(artist);
+  };
+
+  const toggleFavorite = (artist: Artist) => {
+    if (status === "authenticated") {
+      void applyFavoriteToggle(artist); // sessão já confirmada: não espera verificação para atualizar a tela
+      return;
+    }
+    return requireAuth(() => applyFavoriteToggle(artist), DISCOVER_ROUTE, "login");
+  };
 
   const openArtistProfile = (artist: Artist) => {
     const id = String(artist.id);
@@ -680,43 +700,126 @@ export default function ExplorarScreen() {
     setDistance(100);
     setLocation(ALL_LOCATIONS);
     setSort("rating");
+    setAiSearch(false);
+    setAiNotice("");
+    setRecIds(null);
+    setRecNotice("");
+  };
+
+  const handleBuscarComIA = async () => {
+    const consulta = aiPrompt.trim();
+    if (consulta.length < 3) {
+      setAiNotice("Descreva o que procura com pelo menos 3 caracteres.");
+      return;
+    }
+    setAiBusy(true);
+    setAiNotice("");
+    try {
+      const resposta = await fetch(`${URL_API}/api/ia/busca-artistas`, {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ consulta }),
+      });
+      if (!resposta.ok) {
+        const erro = await resposta.json().catch(() => ({}));
+        throw new Error(erro.detail || "Não foi possível interpretar a busca.");
+      }
+      const dados = await resposta.json();
+      const termos: string[] = (dados.termos || []).slice(0, 6);
+      if (termos.length === 0) throw new Error("Não consegui extrair termos da sua busca.");
+      setQuery(termos.join(" "));
+      if (dados.categoria) setCategory(dados.categoria);
+      if (dados.modalidade && dados.modalidade !== "ambos") setModality(dados.modalidade);
+      setAiSearch(true);
+      setAiNotice(`Busca interpretada: ${termos.join(", ")}.`);
+    } catch (erro: any) {
+      portfolioNotice("Busca com IA", erro?.message || "Não foi possível interpretar a busca.");
+    } finally {
+      setAiBusy(false);
+    }
+  };
+
+  const handleRecomendar = async () => {
+    if (recomendando) return;
+    if (recIds) {
+      setRecIds(null);
+      setRecNotice("");
+      return;
+    }
+    if (filteredArtists.length < 2) {
+      setRecNotice("Precisa de pelo menos 2 artistas na busca para recomendar.");
+      return;
+    }
+    setRecomendando(true);
+    setRecNotice("");
+    try {
+      const token = await AsyncStorage.getItem("access_token");
+      if (!token) {
+        requireAuth(() => handleRecomendar(), DISCOVER_ROUTE, "modal");
+        return;
+      }
+      const resposta = await fetch(`${URL_API}/api/ia/recomendacoes`, {
+        method: "POST",
+        headers: { "Content-Type": "application/json", Authorization: `Bearer ${token}` },
+        body: JSON.stringify({
+          artistas: filteredArtists.slice(0, 30).map((artist) => ({
+            id: artist.id,
+            nome: artist.name.slice(0, 100),
+            categorias: artist.categories.slice(0, 6),
+            servicos: artist.serviceTitles.slice(0, 6),
+            nota: artist.rating,
+            cidade: artist.city.slice(0, 100),
+          })),
+          favoritos_ids: favoriteIds.slice(0, 30).map(Number),
+          limite: Math.min(filteredArtists.length, 30),
+        }),
+      });
+      if (!resposta.ok) {
+        const erro = await resposta.json().catch(() => ({}));
+        throw new Error(erro.detail || "Não foi possível gerar recomendações.");
+      }
+      const dados = await resposta.json();
+      if (!Array.isArray(dados.ids) || dados.ids.length < 2) {
+        throw new Error("Não foi possível ordenar os artistas.");
+      }
+      setRecIds(dados.ids.map(Number));
+      setRecNotice("Ordenado por afinidade com seus favoritos.");
+    } catch (erro: any) {
+      portfolioNotice("Recomendações", erro?.message || "Não foi possível gerar recomendações.");
+    } finally {
+      setRecomendando(false);
+    }
   };
 
   const formatPrice = (value: number) => `R$ ${value.toLocaleString("pt-BR")}`;
 
-  const renderArtist = ({ item, index }: { item: Artist; index: number }) => {
+  const renderArtist = ({ item }: { item: Artist }) => {
     const isFav = favoriteIds.some((id) => String(id) === String(item.id));
-    const firstFixedService = item.services.find((service) => service.fixedPrice);
+    // Qualquer artista com ao menos um serviço pode ir ao carrinho: serviço de preço fixo é pagável; os
+    // demais (faixa de preço ou "a combinar") entram "sob orçamento" e não somam no total nem no pagamento.
+    const cartService = item.services.find((service) => service.fixedPrice) ?? item.services[0];
+    const cartIsQuote = !!cartService && !cartService.fixedPrice;
     const servicePreview = item.services.slice(0, 2);
 
     const addQuickService = () => {
-      if (!firstFixedService?.fixedPrice) {
+      if (!cartService) {
         openArtistProfile(item);
         return;
       }
-      const result = addItem({
-        serviceId: firstFixedService.id,
-        artistId: item.id,
-        artistName: item.name,
-        serviceTitle: firstFixedService.title,
-        description: firstFixedService.description || null,
-        price: firstFixedService.fixedPrice,
-        modality: firstFixedService.modality,
-        imageUrl: item.avatarUrl || null,
-      });
-      setCartNotice(result === 'exists'
-        ? `${firstFixedService.title} já está no carrinho.`
-        : `${firstFixedService.title} foi adicionado ao carrinho.`);
+      const cartItem = toCartItem(
+        { id: cartService.id, title: cartService.title, description: cartService.description, priceMin: cartService.priceMin, priceMax: cartService.priceMax, modality: cartService.modality },
+        { id: item.id, name: item.name, imageUrl: item.avatarUrl },
+      );
+      const result = cartItem ? addItem(cartItem) : 'invalid';
+      setCartNotice(
+        result === 'invalid' ? 'Não foi possível adicionar este serviço ao carrinho.'
+          : result === 'exists' ? `${cartService.title} já está no carrinho.`
+          : cartIsQuote ? `${cartService.title} foi adicionado ao carrinho como orçamento. Ele não entra no pagamento.`
+          : `${cartService.title} foi adicionado ao carrinho.`);
     };
 
     return (
-      <FadeSlide
-        index={index}
-        replayKey={filterMotionKey}
-        enabled={index < 10}
-        style={[gridColumns === 3 && styles.artistCardThreeCols, gridColumns === 2 && styles.artistCardTwoCols, gridColumns === 1 && styles.artistCardMobile]}
-      >
-      <View style={styles.artistCard}>
+      <View style={[styles.artistCard, gridColumns === 3 && styles.artistCardThreeCols, gridColumns === 2 && styles.artistCardTwoCols, gridColumns === 1 && styles.artistCardMobile]}>
         <View style={styles.artFrame}>
           <View style={[styles.avatarPlaceholder, { backgroundColor: item.avatarColor }]}>
             {item.avatarUrl ? (
@@ -726,17 +829,15 @@ export default function ExplorarScreen() {
             )}
           </View>
 
-          <PressMotion
+          <TouchableOpacity
             style={styles.cardHeart}
             onPress={() => toggleFavorite(item)}
             accessibilityRole="button"
             accessibilityLabel={isFav ? `Remover ${item.name} dos favoritos` : `Adicionar ${item.name} aos favoritos`}
             accessibilityState={{ checked: isFav }}
           >
-            <StatePulse active={isFav}>
-              <Text style={isFav ? styles.heartIconActive : styles.heartIcon}>{isFav ? "♥" : "♡"}</Text>
-            </StatePulse>
-          </PressMotion>
+            <Text style={isFav ? styles.heartIconActive : styles.heartIcon}>{isFav ? "♥" : "♡"}</Text>
+          </TouchableOpacity>
 
           <View style={styles.imageScrim} accessible={false} />
           <View style={styles.artistImageCaption}>
@@ -783,30 +884,31 @@ export default function ExplorarScreen() {
               <Text style={styles.artistPrice}>{item.price > 0 ? formatPrice(item.price) : "A combinar"}</Text>
             </View>
             <View style={styles.cardActions}>
-              {firstFixedService?.fixedPrice ? (
-                <PressMotion
-                  style={[styles.quickCartButton, hasService(firstFixedService.id) && styles.quickCartButtonActive]}
+              {cartService ? (
+                <TouchableOpacity
+                  style={[styles.quickCartButton, hasService(cartService.id) && styles.quickCartButtonActive]}
+                  activeOpacity={0.82}
                   onPress={addQuickService}
                   accessibilityRole="button"
-                  accessibilityLabel={hasService(firstFixedService.id) ? `${firstFixedService.title} já está no carrinho` : `Adicionar ${firstFixedService.title} ao carrinho`}
+                  accessibilityLabel={hasService(cartService.id) ? `${cartService.title} já está no carrinho` : cartIsQuote ? `Adicionar ${cartService.title} ao carrinho, sob orçamento` : `Adicionar ${cartService.title} ao carrinho`}
                 >
-                  <ShoppingBag size={16} color={hasService(firstFixedService.id) ? theme.onAccent || '#FFFFFF' : theme.accent} accessible={false} />
-                </PressMotion>
+                  <ShoppingBag size={16} color={hasService(cartService.id) ? theme.onAccent || '#FFFFFF' : theme.accent} accessible={false} />
+                </TouchableOpacity>
               ) : null}
-              <PressMotion
+              <TouchableOpacity
                 style={styles.profileButton}
+                activeOpacity={0.85}
                 onPress={() => openArtistProfile(item)}
                 accessibilityRole="button"
                 accessibilityLabel={`Ver perfil e serviços de ${item.name}`}
               >
                 <Text style={styles.profileButtonText}>Ver serviços</Text>
                 <ArrowUpRight size={16} color={theme.onAccent || "#FFFFFF"} accessible={false} />
-              </PressMotion>
+              </TouchableOpacity>
             </View>
           </View>
         </View>
       </View>
-      </FadeSlide>
     );
   };
 
@@ -838,7 +940,7 @@ export default function ExplorarScreen() {
           <Text style={styles.filterSubTitle}>Categoria</Text>
           <View style={styles.expandButton}><Text style={styles.arrowIcon}>{expandedFilters.category ? "−" : "+"}</Text></View>
         </TouchableOpacity>
-        <MotionPresence visible={expandedFilters.category}>
+        {expandedFilters.category && (
         <ScrollView style={styles.filterOptionsScroll} nestedScrollEnabled showsVerticalScrollIndicator>
         {categoryOptions.map((option) => {
           const active = activeCategory === option;
@@ -861,7 +963,7 @@ export default function ExplorarScreen() {
           );
         })}
         </ScrollView>
-        </MotionPresence>
+        )}
       </View>
 
       <View style={styles.divider} />
@@ -872,8 +974,7 @@ export default function ExplorarScreen() {
           <Text style={styles.filterSubTitle}>Modalidade de atendimento</Text>
           <View style={styles.expandButton}><Text style={styles.arrowIcon}>{expandedFilters.modality ? "−" : "+"}</Text></View>
         </TouchableOpacity>
-        <MotionPresence visible={expandedFilters.modality}>
-        {MODALITY_OPTIONS.map((option) => {
+        {expandedFilters.modality && MODALITY_OPTIONS.map((option) => {
           const active = modality === option.id;
           return (
             <TouchableOpacity key={option.id} style={styles.radioItem} onPress={() => setModality(option.id)}
@@ -883,7 +984,6 @@ export default function ExplorarScreen() {
             </TouchableOpacity>
           );
         })}
-        </MotionPresence>
       </View>
 
       {serviceOptions.length > 0 && (
@@ -896,7 +996,7 @@ export default function ExplorarScreen() {
               <Text style={styles.filterSubTitle}>Serviços</Text>
               <View style={styles.expandButton}><Text style={styles.arrowIcon}>{expandedFilters.service ? "−" : "+"}</Text></View>
             </TouchableOpacity>
-            <MotionPresence visible={expandedFilters.service}>
+            {expandedFilters.service && (
               <ScrollView style={styles.filterOptionsScroll} nestedScrollEnabled showsVerticalScrollIndicator>
                 {[ALL_SERVICES, ...serviceOptions].map((option) => {
                   const active = activeService === option;
@@ -909,7 +1009,7 @@ export default function ExplorarScreen() {
                   );
                 })}
               </ScrollView>
-            </MotionPresence>
+            )}
           </View>
         </>
       )}
@@ -922,7 +1022,7 @@ export default function ExplorarScreen() {
           <Text style={styles.filterSubTitle}>Preço por hora</Text>
           <View style={styles.expandButton}><Text style={styles.arrowIcon}>{expandedFilters.price ? "−" : "+"}</Text></View>
         </TouchableOpacity>
-        <MotionPresence visible={expandedFilters.price}>
+        {expandedFilters.price && <>
         <View style={styles.sliderTrack}>
           <View
             style={[
@@ -970,7 +1070,7 @@ export default function ExplorarScreen() {
             />
           </View>
         </View>
-        </MotionPresence>
+        </>}
       </View>
 
       <View style={styles.divider} />
@@ -981,7 +1081,7 @@ export default function ExplorarScreen() {
           <Text style={styles.filterSubTitle}>Avaliação mínima</Text>
           <View style={styles.expandButton}><Text style={styles.arrowIcon}>{expandedFilters.rating ? "−" : "+"}</Text></View>
         </TouchableOpacity>
-        <MotionPresence visible={expandedFilters.rating}>
+        {expandedFilters.rating && <>
         {RATING_OPTIONS.map((option) => {
           const active = ratingFilter === option;
           const stars = "⭐".repeat(option) + "☆".repeat(5 - option);
@@ -1005,7 +1105,7 @@ export default function ExplorarScreen() {
             </TouchableOpacity>
           );
         })}
-        </MotionPresence>
+        </>}
       </View>
 
       <View style={styles.divider} />
@@ -1016,7 +1116,7 @@ export default function ExplorarScreen() {
           <Text style={styles.filterSubTitle}>Localização</Text>
           <View style={styles.expandButton}><Text style={styles.arrowIcon}>{expandedFilters.location ? "−" : "+"}</Text></View>
         </TouchableOpacity>
-        <MotionPresence visible={expandedFilters.location}>
+        {expandedFilters.location && <>
           <TouchableOpacity style={styles.locationInputBox} onPress={() => { setLocationSearch(""); setLocationStep("state"); setLocationModalVisible(true); }} activeOpacity={0.8}
             accessibilityRole="button">
             <Text style={styles.locIcon}></Text>
@@ -1026,15 +1126,13 @@ export default function ExplorarScreen() {
           <Text style={styles.distanceLabel}>Distância máxima</Text>
           <View style={styles.pillsRow}>
             {DISTANCE_OPTIONS.map((option) => (
-              <PressMotion key={option} style={[styles.pill, distance === option && styles.pillActive]} onPress={() => setDistance(option)}
+              <TouchableOpacity key={option} style={[styles.pill, distance === option && styles.pillActive]} onPress={() => setDistance(option)}
                 accessibilityRole="button">
-                <StatePulse active={distance === option}>
-                  <Text style={distance === option ? styles.pillTextActive : styles.pillText}>{option} km</Text>
-                </StatePulse>
-              </PressMotion>
+                <Text style={distance === option ? styles.pillTextActive : styles.pillText}>{option} km</Text>
+              </TouchableOpacity>
             ))}
           </View>
-        </MotionPresence>
+        </>}
       </View>
 
       {isMobile && (
@@ -1081,6 +1179,30 @@ export default function ExplorarScreen() {
                     <Text style={styles.heroDescription}>
                     Descubra artistas independentes, compare estilos e encontre a pessoa certa para transformar seu projeto em experiência.
                     </Text>
+                    <View style={{ flexDirection: 'row', alignItems: 'center', gap: 8, marginTop: 16, zIndex: 3 }}>
+                      <TextInput
+                        value={aiPrompt}
+                        onChangeText={setAiPrompt}
+                        placeholder="Descreva o que procura, ex.: banda de forró para casamento"
+                        placeholderTextColor={theme.heroMuted || "#E6D8CF"}
+                        style={{ flex: 1, minWidth: 0, backgroundColor: theme.cardBg, borderRadius: 12, borderWidth: 1, borderColor: theme.borderColor, paddingHorizontal: 12, paddingVertical: 10, color: theme.textPrimary, fontSize: 13 }}
+                        accessibilityLabel="Descreva com IA o artista que você procura"
+                        onSubmitEditing={handleBuscarComIA}
+                      />
+                      <TouchableOpacity
+                        onPress={handleBuscarComIA}
+                        disabled={aiBusy}
+                        style={{ flexDirection: 'row', alignItems: 'center', gap: 6, backgroundColor: theme.accent, borderRadius: 12, paddingHorizontal: 14, paddingVertical: 11, opacity: aiBusy ? 0.6 : 1 }}
+                        accessibilityRole="button"
+                        accessibilityLabel="Buscar artistas com inteligência artificial"
+                      >
+                        <Sparkles size={15} color={theme.onAccent || "#FFFFFF"} accessible={false} />
+                        <Text style={{ color: theme.onAccent || "#FFFFFF", fontWeight: '700', fontSize: 12 }}>
+                          {aiBusy ? 'Buscando...' : 'Buscar com IA'}
+                        </Text>
+                      </TouchableOpacity>
+                    </View>
+                    {aiNotice ? <Text accessibilityLiveRegion="polite" style={{ color: theme.heroMuted || "#E6D8CF", fontSize: 11, marginTop: 8 }}>{aiNotice}</Text> : null}
                     </View>
                     <View style={styles.heroStat}>
                     <Text style={styles.heroStatNumber}>{filteredArtists.length}</Text>
@@ -1094,7 +1216,7 @@ export default function ExplorarScreen() {
                     <Text style={styles.sectionEyebrow}>CATÁLOGO</Text>
                     <Text style={styles.pageTitle}>Artistas para descobrir</Text>
                     </View>
-                    <PressMotion
+                    <TouchableOpacity
                     style={[styles.mobileFilterBtn, showFilterSidebar && styles.filterToggleActive]}
                     onPress={toggleFilters}
                     accessibilityRole="button"
@@ -1105,7 +1227,7 @@ export default function ExplorarScreen() {
                     <Text style={[styles.mobileFilterBtnText, showFilterSidebar && styles.filterToggleActiveText]}>
                       {showFilterSidebar ? "Ocultar filtros" : activeFilterCount > 0 ? `Filtros (${activeFilterCount})` : "Filtros"}
                     </Text>
-                    </PressMotion>
+                    </TouchableOpacity>
                     </View>
 
                     <View style={[styles.pageSubHeader, isMobile && styles.pageSubHeaderMobile]}>
@@ -1116,8 +1238,21 @@ export default function ExplorarScreen() {
                     </Text>
                     </Text>
 
+                    <TouchableOpacity
+                    onPress={handleRecomendar}
+                    disabled={recomendando}
+                    style={{ flexDirection: 'row', alignItems: 'center', gap: 5, borderWidth: 1, borderColor: recIds ? theme.accent : theme.borderColor, backgroundColor: recIds ? theme.accentSoft || theme.cardBg : 'transparent', borderRadius: 20, paddingHorizontal: 12, paddingVertical: 7, opacity: recomendando ? 0.6 : 1, marginRight: 8 }}
+                    accessibilityRole="button"
+                    accessibilityLabel={recIds ? "Desativar recomendação por IA" : "Ordenar artistas por afinidade com meus favoritos"}
+                    >
+                    <Sparkles size={14} color={theme.accent} accessible={false} />
+                    <Text style={{ color: theme.accent, fontSize: 11, fontWeight: '700' }}>
+                    {recIds ? 'IA: ativa' : recomendando ? 'Ordenando...' : 'Para você'}
+                    </Text>
+                    </TouchableOpacity>
+
                     <View style={styles.sortWrapper}>
-                    <PressMotion
+                    <TouchableOpacity
                     style={styles.sortDropdown}
                     onPress={() => setSortOpen((value) => !value)}
                     accessibilityRole="button"
@@ -1132,10 +1267,11 @@ export default function ExplorarScreen() {
                     </Text>{" "}
                     ▼
                     </Text>
-                    </PressMotion>
-                    <MotionPresence visible={sortOpen} style={styles.sortMenu}>
+                    </TouchableOpacity>
+                    {sortOpen && (
+                    <View style={styles.sortMenu}>
                     {SORT_OPTIONS.map((option) => (
-                    <PressMotion
+                    <TouchableOpacity
                     key={option.id}
                     style={[
                     styles.sortOption,
@@ -1156,9 +1292,10 @@ export default function ExplorarScreen() {
                     >
                     {option.label}
                     </Text>
-                    </PressMotion>
+                    </TouchableOpacity>
                     ))}
-                    </MotionPresence>
+                    </View>
+                    )}
                     </View>
                     </View>
                     </View>
@@ -1232,32 +1369,32 @@ export default function ExplorarScreen() {
 
             {/* FILTRO LATERAL APENAS PARA DESKTOP/TELA GRANDE */}
             {showFilterSidebar && (
-              <FadeSlide style={styles.filterSidebarContainer} duration={220} distance={6}>
+              <View style={styles.filterSidebarContainer}>
                 <View style={styles.filterSidebar}>
                   {renderFilterContent()}
                 </View>
-              </FadeSlide>
+              </View>
             )}
 
             {/* MODAL DE FILTRO PARA MOBILE */}
             {!canUseFilterSidebar && (
               <Modal
                 visible={filterModalVisible}
-                animationType="fade"
+                animationType="slide"
                 transparent={true}
                 onRequestClose={() => setFilterModalVisible(false)}
               >
                 <View style={styles.modalOverlay}>
-                  <FadeSlide style={styles.modalContent} duration={240} distance={9}>
+                  <View style={styles.modalContent}>
                     {renderFilterContent()}
-                  </FadeSlide>
+                  </View>
                 </View>
               </Modal>
             )}
 
             <Modal visible={locationModalVisible} transparent animationType="fade" onRequestClose={() => setLocationModalVisible(false)}>
               <View style={[styles.modalOverlay, styles.locationModalOverlay]}>
-                <FadeSlide style={styles.locationModalCard} duration={240} distance={9}>
+                <View style={styles.locationModalCard}>
                   <View style={styles.filterHeader}>
                     <View>
                       <Text style={styles.filterTitle}>{locationStep === "state" ? "Selecionar estado" : "Selecionar cidade"}</Text>
@@ -1294,7 +1431,7 @@ export default function ExplorarScreen() {
                       </TouchableOpacity>
                     ))}
                   </ScrollView>
-                </FadeSlide>
+                </View>
               </View>
             </Modal>
           </View>
@@ -1657,7 +1794,7 @@ const getStyles = (theme: any) =>
       marginBottom: 20,
       paddingTop: 10,
     },
-    filterHeaderActions: { flexDirection: "row", alignItems: "center", gap: 10 },
+    filterHeaderActions: { flexDirection: "row", alignItems: "center", flexWrap: "wrap", gap: 10 },
     hideFiltersButton: {
       minHeight: 34,
       justifyContent: "center",
